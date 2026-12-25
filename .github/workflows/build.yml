@@ -1,0 +1,185 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build
+        run: |
+          mkdir -p project/app/src/main/assets project/app/src/main/java/com/vip/smsgenerate project/app/src/main/res/values project/app/src/main/res/mipmap-anydpi-v26 project/app/src/main/res/mipmap-xxxhdpi
+          cp index.html project/app/src/main/assets/
+          cat > project/settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "VipSms"
+          include ':app'
+          END
+          cat > project/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          END
+          cat > project/app/build.gradle <<'END'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.vip.smsgenerate'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.vip.smsgenerate'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+                  versionName '1.0'
+              }
+              signingConfigs {
+                  fixed {
+                      storeFile file('vip.keystore'); storeType 'pkcs12'
+                      storePassword 'vipsms123'; keyAlias 'vip'; keyPassword 'vipsms123'
+                  }
+              }
+              buildTypes { release { signingConfig signingConfigs.fixed } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+              lint { checkReleaseBuilds false }
+          }
+          END
+          cat > project/app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application android:label="VIP SMS Generate" android:icon="@mipmap/ic_launcher"
+                  android:allowBackup="false" android:theme="@style/App">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END
+          cat > project/app/src/main/java/com/vip/smsgenerate/MainActivity.java <<'END'
+          package com.vip.smsgenerate;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  setContentView(web);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.addJavascriptInterface(new Bridge(), "Android");
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          openLink(r.getUrl().toString());
+                          return true;
+                      }
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          v.evaluateJavascript(
+                              "Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:function(t){Android.copy(t);return Promise.resolve()}}});" +
+                              "window.open=function(u){Android.open(u);return true};", null);
+                      }
+                  });
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              private void openLink(String url) {
+                  try {
+                      startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                  } catch (ActivityNotFoundException e) {
+                      Toast.makeText(this, "No app found to open this link", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              private class Bridge {
+                  @JavascriptInterface
+                  public void copy(String text) {
+                      ClipboardManager c = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                      c.setPrimaryClip(ClipData.newPlainText("SMS", text));
+                  }
+                  @JavascriptInterface
+                  public void open(String url) {
+                      runOnUiThread(() -> openLink(url));
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("(function(){var b=document.getElementById('bk');if(b){b.click();return true}return false})()",
+                      r -> { if (!"true".equals(r)) finish(); });
+              }
+          }
+          END
+          cat > project/app/src/main/res/values/styles.xml <<'END'
+          <resources>
+              <color name="navy">#0A1F44</color>
+              <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:statusBarColor">@color/navy</item>
+                  <item name="android:navigationBarColor">@color/navy</item>
+              </style>
+          </resources>
+          END
+          cat > project/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'END'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@mipmap/ic_fg" />
+          </adaptive-icon>
+          END
+          pip install -q pillow
+          python3 - <<'END'
+          from PIL import Image, ImageDraw
+          src=Image.open('icon.png').convert('RGB').resize((1254,1254))
+          m=src.copy()
+          for p in [(0,0),(1253,0),(0,1253),(1253,1253)]: ImageDraw.floodfill(m,p,(255,0,255),thresh=90)
+          a=Image.new('L',src.size,255)
+          a.putdata([0 if x==(255,0,255) else 255 for x in m.getdata()])
+          from PIL import ImageFilter
+          a=a.filter(ImageFilter.MinFilter(9))
+          im=src.convert('RGBA'); im.putalpha(a)
+          bg=src.getpixel((60,627)); R='project/app/src/main/res/'
+          import os
+          for n,k in dict(mdpi=1,hdpi=1.5,xhdpi=2,xxhdpi=3,xxxhdpi=4).items():
+              d=R+'mipmap-'+n; os.makedirs(d,exist_ok=True)
+              im.resize((int(48*k),)*2,Image.LANCZOS).save(d+'/ic_launcher.png')
+              S=int(108*k); s=int(70*k); fg=Image.new('RGBA',(S,S)); t=im.resize((s,s),Image.LANCZOS)
+              fg.paste(t,((S-s)//2,)*2,t); fg.save(d+'/ic_fg.png')
+          open(R+'values/icon.xml','w').write('<resources><color name="icon_bg">#%02X%02X%02X</color></resources>\n'%bg)
+          END
+          if [ ! -f vip.keystore ]; then
+            keytool -genkeypair -keystore vip.keystore -storetype pkcs12 -storepass vipsms123 -keypass vipsms123 -alias vip -keyalg RSA -keysize 2048 -validity 10000 -dname CN=VIPSMS
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add vip.keystore
+            git commit -m "Add signing key"
+            git push
+          fi
+          cp vip.keystore project/app/
+          cd project
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../VIP-SMS.apk
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ github.run_number }}" VIP-SMS.apk --title "VIP SMS v${{ github.run_number }}" --notes "APK"
